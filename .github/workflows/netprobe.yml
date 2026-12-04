@@ -7,7 +7,7 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - name: probe
         run: |
@@ -15,19 +15,17 @@ jobs:
           cat > /tmp/probe.py <<'XEOF'
 
           import socket, subprocess, urllib.request, ipaddress, json, re
-          from concurrent.futures import ThreadPoolExecutor
           HOSTS = json.loads(open('/tmp/hosts.json').read())
-          KNOWN = {
-           "168.245.113.241":"sg.circle.com","168.245.113.244":"sg.circle.com",
-           "199.60.103.30":"blog.circle.com","199.60.103.226":"blog.circle.com",
-           "148.139.160.220":"help.circle.com","148.139.176.220":"center-dev.circle.com",
-           "184.196.83.65":"superset.circle.com","98.85.246.68":"superset.circle.com",
-           "52.7.193.92":"idv-staging.circle.com","54.80.169.189":"idv-staging.circle.com",
-           "3.212.160.205":"idv-staging.circle.com",
-           "54.163.244.157":"arctic-staging.circle.com","3.210.71.46":"arctic-staging.circle.com",
-           "35.171.139.62":"arctic-staging.circle.com",
-           "3.222.50.25":"www.circle.com",
-          }
+          PRIO = [
+           ("superset.circle.com","184.196.83.65"),("superset.circle.com","98.85.246.68"),
+           ("idv-staging.circle.com","3.212.160.205"),("idv-staging.circle.com","52.7.193.92"),("idv-staging.circle.com","54.80.169.189"),
+           ("arctic-staging.circle.com","3.210.71.46"),("arctic-staging.circle.com","35.171.139.62"),("arctic-staging.circle.com","54.163.244.157"),
+           ("pi.arctic-staging.circle.com","35.171.139.62"),
+           ("www.circle.com","3.222.50.25"),
+           ("help.circle.com","148.139.160.220"),("center-dev.circle.com","148.139.176.220"),
+           ("blog.circle.com","199.60.103.30"),("blog.circle.com","199.60.103.226"),
+           ("api.circle.com","104.18.26.249"),
+          ]
           def cf_networks():
               nets=[]
               try:
@@ -48,10 +46,9 @@ jobs:
           except Exception as e:
               print("PUBIP-ERR",e)
           def res(h):
-              try:
-                  return sorted({ai[4][0] for ai in socket.getaddrinfo(h,None,socket.AF_INET)})
-              except Exception:
-                  return []
+              try: return sorted({ai[4][0] for ai in socket.getaddrinfo(h,None,socket.AF_INET)})
+              except Exception: return []
+          from concurrent.futures import ThreadPoolExecutor
           with ThreadPoolExecutor(max_workers=8) as ex:
               r=list(ex.map(res,HOSTS))
           m={}
@@ -61,52 +58,76 @@ jobs:
           tgt=[]; priv=[]; cfips=[]
           for ip,hs in sorted(m.items()):
               a=ipaddress.ip_address(ip)
-              if a.is_private:
-                  priv.append((ip,hs)); continue
-              if any(a in n for n in CF):
-                  cfips.append((ip,hs)); continue
+              if a.is_private: priv.append((ip,hs)); continue
+              if any(a in n for n in CF): cfips.append((ip,hs)); continue
               tgt.append((hs[0],ip,"dns"))
-          for ip,h in KNOWN.items():
-              if not any(t[1]==ip for t in tgt):
-                  tgt.append((h,ip,"known"))
           print("CF_IPS",len(cfips),"PRIVATE",len(priv),"TARGETS",len(tgt))
-          print("PRIVATE_MAP", json.dumps([(i,h[:3]) for i,h in priv])[:2000])
-          print("CFNONB_ENDPOINTS", json.dumps([(i,h[:2]) for i,h in cfips])[:3000])
+          print("PRIVATE_MAP", json.dumps([(i,h[0]) for i,h in priv])[:2500])
+          print("CF_MAP", json.dumps([(i,h[0]) for i,h in cfips])[:1500])
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-          def curl(h,ip,scheme):
+          def curl(h,ip,scheme,path="/"):
               port=443 if scheme=="https" else 80
-              url=f"{scheme}://{h}/"
+              url=f"{scheme}://{h}{path}"
               cmd=["curl","-k","-sS","-m","10","--resolve",f"{h}:{port}:{ip}","-A",UA,
                    "-D","/tmp/hdr","-o","/tmp/body","-w","%{http_code}|%{size_download}|%{content_type}",url]
-              try:
-                  out=subprocess.run(cmd,capture_output=True,text=True,timeout=16).stdout.strip()
-              except Exception as e:
-                  out="ERR|0|"+str(e)[:60]
+              try: out=subprocess.run(cmd,capture_output=True,text=True,timeout=16).stdout.strip()
+              except Exception as e: out="ERR|0|"+str(e)[:50]
               hdr=""
-              try: hdr=open("/tmp/hdr",errors="ignore").read()[:1500]
+              try: hdr=open("/tmp/hdr",errors="ignore").read()[:2000]
               except: pass
               srv=""
               mm=re.search(r'(?im)^server:\s*(.+)$',hdr)
-              if mm: srv=mm.group(1).strip()[:60]
+              if mm: srv=mm.group(1).strip()[:40]
               loc=""
               mm=re.search(r'(?im)^location:\s*(.+)$',hdr)
-              if mm: loc=mm.group(1).strip()[:120]
+              if mm: loc=mm.group(1).strip()[:100]
               body=""
               try: body=open("/tmp/body",errors="ignore").read(400)
               except: pass
-              first=body.split("\n")[0][:140].replace("\r","")
-              return out,srv,loc,first,hdr
-          for h,ip,why in tgt[:45]:
-              out,srv,loc,first,hdr=curl(h,ip,"https")
-              print(f"HTTPS {h} {ip} [{why}] => {out} | SRV={srv} | LOC={loc} | {first}")
+              return out,srv,loc,body.replace("\r","").split("\n")[0][:120]
+          order=[]
+          for h,ip in PRIO: order.append((h,ip,"prio"))
+          for t in tgt:
+              if not any(t[1]==x[1] for x in order): order.append(t)
+          print("PROBE_ORDER", len(order))
+          results=[]
+          def classify(code,size,srv,body):
+              s=(srv or "").lower()
+              if size=="913743": return "LOCKOUT"
+              if size=="17" and "error code: 1006" in body: return "CF1006"
+              if "cloudfront" in s: return "CLOUDFRONT"
+              if "amazons3" in s: return "S3"
+              if "cloudflare" in s: return "CF"
+              if code=="000": return "DEAD"
+              if code in ("200","201","204"): return "OK"
+              if code in ("301","302","307","308"): return "REDIR"
+              if code in ("401","403"): return "AUTH"
+              return "OTHER"
+          for h,ip,why in order:
+              out,srv,loc,first=curl(h,ip,"https")
               p=out.split("|"); code=p[0]; size=p[1] if len(p)>1 else "0"
-              cf_srv = srv and "cloudflare" in srv.lower()
-              hit = (srv and not cf_srv) or (code in ("200","301","302","401","403","500") and size not in ("0","17","21","553","913743"))
-              if not hit:
-                  out2,srv2,loc2,first2,hdr2=curl(h,ip,"http")
-                  print(f"HTTP  {h} {ip} [{why}] => {out2} | SRV={srv2} | LOC={loc2} | {first2}")
-              else:
-                  print("HITBODY", h, ip, "::", first[:200])
+              cls=classify(code,size,srv,first)
+              if cls=="DEAD":
+                  out2,srv2,loc2,first2=curl(h,ip,"http")
+                  p2=out2.split("|"); code2=p2[0]; size2=p2[1] if len(p2)>1 else "0"
+                  cls2=classify(code2,size2,srv2,first2)
+                  print(f"{why}|{h}|{ip}|http|{out2}|SRV={srv2}|LOC={loc2}|{cls2}|{first2}")
+                  results.append({"h":h,"ip":ip,"why":why,"proto":"http","out":out2,"srv":srv2,"loc":loc2,"cls":cls2,"first":first2})
+                  continue
+              print(f"{why}|{h}|{ip}|https|{out}|SRV={srv}|LOC={loc}|{cls}|{first}")
+              results.append({"h":h,"ip":ip,"why":why,"proto":"https","out":out,"srv":srv,"loc":loc,"cls":cls,"first":first})
+          # detail probe for interesting targets
+          INTEREST = [r for r in results if r["why"]=="prio" and r["cls"] not in ("CLOUDFRONT","S3","CF","LOCKOUT","CF1006")]
+          INTEREST += [r for r in results if r["why"]=="dns" and r["cls"] in ("OK","AUTH","OTHER") and r["srv"] not in ("CloudFront","AmazonS3")]
+          print("INTEREST_N", len(INTEREST))
+          seen=set()
+          for r in INTEREST[:14]:
+              if (r["h"],r["ip"]) in seen: continue
+              seen.add((r["h"],r["ip"]))
+              for path in ["/ping","/health","/version","/v3/api-docs","/actuator/health"]:
+                  out,srv,loc,first=curl(r["h"],r["ip"],"https",path)
+                  p=out.split("|"); code=p[0]; size=p[1] if len(p)>1 else "0"
+                  print(f"DETAIL|{r['h']}|{r['ip']}|{path}|{out}|SRV={srv}|LOC={loc}|{classify(code,size,srv,first)}|{first}")
           print("DONE")
           XEOF
           python3 /tmp/probe.py

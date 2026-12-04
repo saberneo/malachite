@@ -7,136 +7,66 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - name: probe
         run: |
           cat > /tmp/probe.py <<'XEOF'
 
-          import socket, subprocess, urllib.request, ipaddress, json, re, sys
-          PRIO = [
-           ("superset.circle.com","184.196.83.65"),("superset.circle.com","98.85.246.68"),
-           ("idv-staging.circle.com","3.212.160.205"),("idv-staging.circle.com","52.7.193.92"),("idv-staging.circle.com","54.80.169.189"),
-           ("arctic-staging.circle.com","3.210.71.46"),("arctic-staging.circle.com","35.171.139.62"),("arctic-staging.circle.com","54.163.244.157"),
-           ("pi.arctic-staging.circle.com","35.171.139.62"),
-           ("www.circle.com","3.222.50.25"),
-           ("help.circle.com","148.139.160.220"),("center-dev.circle.com","148.139.176.220"),
-           ("blog.circle.com","199.60.103.30"),("blog.circle.com","199.60.103.226"),
-           ("api.circle.com","104.18.26.249"),
-           ("checkout.circle.com","3.222.50.196"),("pay.circle.com","3.216.189.237"),
-           ("signer-1.prod.blockchain.circle.com","54.146.17.17"),
-           ("sg.circle.com","168.245.113.241"),
+          import socket, subprocess, json, re, sys
+          T = [
+           ("superset.circle.com",["184.196.83.65","98.85.246.68"]),
+           ("idv-staging.circle.com",["3.212.160.205","52.7.193.92","54.80.169.189"]),
+           ("arctic-staging.circle.com",["3.210.71.46","35.171.139.62","54.163.244.157"]),
+           ("arctic.circle.com",["44.199.38.122","34.235.243.150","3.222.50.196"]),
+           ("canton-console.blockchain.circle.com",["52.72.43.48","107.20.90.170","3.209.209.19","100.60.107.21"]),
+           ("canton-console.stg.blockchain.circle.com",["54.173.140.172","34.205.211.47","18.205.137.210","3.225.172.217"]),
+           ("canton-console-devnet.stg.blockchain.circle.com",["3.216.200.96","54.144.218.175","54.237.85.254","34.226.178.0"]),
+           ("apps.circle.com",["35.167.216.18","44.230.115.150","44.252.253.233"]),
+           ("scim.circle.com",["52.205.58.175","3.216.189.237"]),
+           ("pay.circle.com",["3.216.189.237"]),
+           ("signer-1.prod.blockchain.circle.com",["54.146.17.17"]),
+           ("signer-2.prod.blockchain.circle.com",["23.22.60.138"]),
+           ("arc-staging.circle.com",["3.222.50.196"]),
           ]
-          def cf_networks():
-              nets=[]
-              try:
-                  txt=urllib.request.urlopen("https://www.cloudflare.com/ips-v4",timeout=12).read().decode()
-                  for l in txt.split():
-                      if '/' in l: nets.append(ipaddress.ip_network(l))
-              except Exception as e:
-                  print("CF-FETCH-ERR",e,flush=True)
-              if not nets:
-                  for l in ["173.245.48.0/20","103.21.244.0/22","103.22.200.0/22","103.31.4.0/22","141.101.64.0/18","108.162.192.0/18","190.93.240.0/20","188.114.96.0/20","197.234.240.0/22","198.41.128.0/17","162.158.0.0/15","104.16.0.0/13","104.24.0.0/14","172.64.0.0/13","131.0.72.0/22"]:
-                      nets.append(ipaddress.ip_network(l))
-              return nets
-          CF=cf_networks()
-          print("RUNTIME", socket.gethostname(), flush=True)
-          print("KERNEL", subprocess.run(["uname","-sr"],capture_output=True,text=True).stdout.strip(), flush=True)
-          try: print("PUBIP", urllib.request.urlopen("https://ifconfig.me/ip",timeout=8).read().decode().strip(), flush=True)
-          except Exception as e: print("PUBIP-ERR",e, flush=True)
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-          def curl(h,ip,scheme,path="/"):
+          def tcp(ip,port=443,to=6):
+              s=socket.socket(); s.settimeout(to)
+              try:
+                  s.connect((ip,port)); s.close(); return "OPEN"
+              except Exception as e:
+                  return type(e).__name__+":"+str(e)[:40]
+          def curl(h,ip,scheme,path="/",extra=None):
               port=443 if scheme=="https" else 80
               url=f"{scheme}://{h}{path}"
               cmd=["curl","-k","-sS","-m","8","--resolve",f"{h}:{port}:{ip}","-A",UA,
-                   "-D","/tmp/hdr","-o","/tmp/body","-w","%{http_code}|%{size_download}|%{content_type}",url]
-              try: out=subprocess.run(cmd,capture_output=True,text=True,timeout=13).stdout.strip()
-              except Exception as e: out="ERR|0|"+str(e)[:40]
+                   "-D","/tmp/hdr2","-o","/tmp/body2","-w","%{http_code}|%{size_download}|%{content_type}",url]
+              try:
+                  p=subprocess.run(cmd,capture_output=True,text=True,timeout=14)
+                  out=p.stdout.strip(); err=p.stderr.strip()[:80]; rc=p.returncode
+              except Exception as e:
+                  out="ERR|0|"; err=str(e)[:60]; rc=-1
               hdr=""
-              try: hdr=open("/tmp/hdr",errors="ignore").read()[:2000]
+              try: hdr=open("/tmp/hdr2",errors="ignore").read()[:800]
               except: pass
-              srv=""
-              mm=re.search(r'(?im)^server:\s*(.+)$',hdr)
-              if mm: srv=mm.group(1).strip()[:40]
-              loc=""
-              mm=re.search(r'(?im)^location:\s*(.+)$',hdr)
-              if mm: loc=mm.group(1).strip()[:100]
-              try: body=open("/tmp/body",errors="ignore").read(300)
-              except: body=""
-              return out,srv,loc,body.replace("\r","").split("\n")[0][:120]
-          def classify(code,size,srv,body):
-              s=(srv or "").lower()
-              if size=="913743": return "LOCKOUT"
-              if size=="17" and "1006" in body: return "CF1006"
-              if "cloudfront" in s: return "CLOUDFRONT"
-              if "amazons3" in s: return "S3"
-              if "cloudflare" in s: return "CF"
-              if code=="000": return "DEAD"
-              if code in ("200","201","204"): return "OK"
-              if code in ("301","302","307","308"): return "REDIR"
-              if code in ("401","403"): return "AUTH"
-              return "OTHER"
-          hits=[]
-          for h,ip in PRIO:
-              out,srv,loc,first=curl(h,ip,"https")
-              p=out.split("|"); code=p[0]; size=p[1] if len(p)>1 else "0"
-              cls=classify(code,size,srv,first)
-              print(f"PRIO|{h}|{ip}|https|{out}|SRV={srv}|LOC={loc}|{cls}|{first}", flush=True)
-              if cls in ("DEAD","OTHER") or code=="000":
-                  out2,srv2,loc2,first2=curl(h,ip,"http")
-                  p2=out2.split("|"); c2=p2[0]; s2=p2[1] if len(p2)>1 else "0"
-                  print(f"PRIO|{h}|{ip}|http|{out2}|SRV={srv2}|LOC={loc2}|{classify(c2,s2,srv2,first2)}|{first2}", flush=True)
-                  if classify(c2,s2,srv2,first2) in ("OK","AUTH","REDIR","OTHER"): hits.append((h,ip))
-              if cls in ("OK","AUTH","REDIR","OTHER"): hits.append((h,ip))
-          print("HITS", len(hits), flush=True)
-          # resolve sweep: use dig via getaddrinfo only for the hosts and print non-CF/private maps
-          def res(h):
-              try: return sorted({ai[4][0] for ai in socket.getaddrinfo(h,None,socket.AF_INET)})
-              except Exception: return []
-          from concurrent.futures import ThreadPoolExecutor
-          names=[]
-          import itertools
-          for h,ip in PRIO: names.append(h)
-          for extra in ["api.circle.com","console.circle.com","app.circle.com","auth.circle.com","gateway-api.circle.com","iris-api.circle.com","consumer-api.circle.com","tokenizer-api.circle.com","logs-iam.circle.com","vault.circle.com","custody.circle.com","sonarqube.circle.com","argocd.circle.com","usdc.circle.com","onboarding.circle.com","payments.circle.com","payout.circle.com","payouts.circle.com","settlement.circle.com","treasury.circle.com","transfer.circle.com","hot-wallet.circle.com","treasuryvault.circle.com","depositor.circle.com","co-signer.prod.circle.com","minter.prod.blockchain.circle.com","nonce.prod.blockchain.circle.com","relayer.prod.blockchain.circle.com","attester.prod.blockchain.circle.com","submitter.prod.blockchain.circle.com","vault-1.prod.blockchain.circle.com","gateway.prod.blockchain.circle.com","settlement.prod.blockchain.circle.com","custody.prod.blockchain.circle.com","treasury.prod.blockchain.circle.com","keys.prod.blockchain.circle.com","iriscore.prod.circle.com","payment.prod.circle.com","payments.prod.circle.com","payouts.prod.circle.com","settlements.prod.circle.com","notary.prod.circle.com","hsm.prod.circle.com","prod-vault.circle.com","omics","omni-custody.blockchain.circle.com","mpc.circle.com","mpc-node.circle.com","signer.circle.com","signing.circle.com","co-signer.prod.circle.com"]:
-              names.append(extra)
-          names=list(dict.fromkeys(names))
-          with ThreadPoolExecutor(max_workers=16) as ex:
-              r=list(ex.map(res,names))
-          priv=[];cfm=[];tgt=[]
-          for h,ips in zip(names,r):
+              return out,err,rc,hdr
+          print("RUNTIME",socket.gethostname(),flush=True)
+          print("PUBIP",subprocess.run(["curl","-sS","-4","-m","8","https://ifconfig.me/ip"],capture_output=True,text=True).stdout.strip(),flush=True)
+          for h,ips in T:
               for ip in ips:
-                  a=ipaddress.ip_address(ip)
-                  if a.is_private: priv.append((ip,h))
-                  elif any(a in n for n in CF): cfm.append((ip,h))
-                  else: tgt.append((h,ip))
-          print("PRIV", json.dumps(priv)[:3000], flush=True)
-          print("CFMAP", json.dumps(cfm)[:3000], flush=True)
-          print("TGT", json.dumps(tgt)[:4000], flush=True)
-          # probe all non-CF targets (these are the origin candidates)
-          probed=set((h,i) for h,i in hits)
-          for h,ip in tgt:
-              if (h,ip) in probed: continue
-              out,srv,loc,first=curl(h,ip,"https")
-              p=out.split("|"); code=p[0]; size=p[1] if len(p)>1 else "0"
-              cls=classify(code,size,srv,first)
-              if cls=="DEAD":
-                  out2,srv2,loc2,first2=curl(h,ip,"http")
-                  p2=out2.split("|"); c2=p2[0]; s2=p2[1] if len(p2)>1 else "0"
-                  print(f"TGT|{h}|{ip}|http|{out2}|SRV={srv2}|LOC={loc2}|{classify(c2,s2,srv2,first2)}|{first2}", flush=True)
-                  if classify(c2,s2,srv2,first2) in ("OK","AUTH","REDIR","OTHER"): hits.append((h,ip))
-                  continue
-              print(f"TGT|{h}|{ip}|https|{out}|SRV={srv}|LOC={loc}|{cls}|{first}", flush=True)
-              if cls in ("OK","AUTH","REDIR","OTHER"): hits.append((h,ip))
-          print("ALLHITS", len(hits), flush=True)
-          seen=set()
-          for h,ip in hits:
-              if (h,ip) in seen: continue
-              seen.add((h,ip))
-              for path in ["/ping","/health","/version","/v3/api-docs","/actuator/health"]:
-                  out,srv,loc,first=curl(h,ip,"https",path)
-                  p=out.split("|"); code=p[0]; size=p[1] if len(p)>1 else "0"
-                  print(f"DETAIL|{h}|{ip}|{path}|{out}|SRV={srv}|LOC={loc}|{first}", flush=True)
-          print("DONE", flush=True)
+                  t=tcp(ip,443)
+                  out,err,rc,hdr=curl(h,ip,"https")
+                  first=""
+                  try: first=open("/tmp/body2",errors="ignore").read(200).replace("\r","").split("\n")[0][:90]
+                  except: pass
+                  print(f"T|{h}|{ip}|tcp443={t}|https={out}|rc={rc}|err={err}|{first}",flush=True)
+                  if t=="OPEN" and out.startswith("000"):
+                      out2,err2,rc2,hdr2=curl(h,ip,"http")
+                      print(f"T|{h}|{ip}|http80={out2}|rc={rc2}|err={err2}",flush=True)
+                  elif t!="OPEN":
+                      t80=tcp(ip,80,4)
+                      print(f"T|{h}|{ip}|tcp80={t80}",flush=True)
+          print("DONE",flush=True)
           XEOF
           python3 -u /tmp/probe.py
 

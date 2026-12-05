@@ -1,0 +1,99 @@
+name: netprobe2
+on:
+  push:
+    branches: ["net/ports2"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: probe
+        run: |
+          mkdir -p /tmp/pk
+          cat > /tmp/pk/p2.py <<'XEOF'
+
+          import socket, ssl, time, subprocess
+          from concurrent.futures import ThreadPoolExecutor
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          MAP=[("52.72.43.149",""),("3.216.189.253",""),("44.230.115.65",""),("54.221.140.69",""),("3.226.79.171",""),
+           ("35.167.216.149",""),("35.167.216.46",""),("52.205.58.175","scim.circle.com"),("3.216.189.237","scim.circle.com"),
+           ("52.6.10.29","idv-staging.circle.com"),("52.7.193.92","idv-staging.circle.com"),("54.80.169.189","idv-staging.circle.com"),
+           ("98.85.246.68","superset.circle.com"),("184.196.83.65","superset.circle.com"),("3.212.0.93","ops.circle.com"),
+           ("18.206.116.244","ops-stg.circle.com"),("44.217.108.110","ops-stg.circle.com"),("54.224.112.200","ops-stg.circle.com"),
+           ("44.199.38.122","arctic.circle.com"),("34.235.243.150","arctic.circle.com"),("3.222.50.196","arctic.circle.com"),
+           ("3.210.71.46","arctic-staging.circle.com"),("54.163.244.157","arctic-staging.circle.com"),
+           ("52.72.43.48","canton-console.blockchain.circle.com"),("3.209.209.19","canton-console.blockchain.circle.com"),
+           ("13.56.109.230","apps.circle.com"),("44.217.250.214","signer-1.prod.blockchain.circle.com"),
+           ("54.146.17.17","signer-1.prod.blockchain.circle.com"),("54.84.178.251","signer-2.prod.blockchain.circle.com"),
+           ("34.225.157.153","brand.circle.com")]
+          EXTRA=[("44.217.250.214","signer-1.prod.blockchain.circle.com"),("54.146.17.17","signer-1.prod.blockchain.circle.com"),
+           ("54.84.178.251","signer-2.prod.blockchain.circle.com"),("44.199.38.122","arctic.circle.com"),
+           ("3.212.0.93","ops.circle.com"),("98.85.246.68","superset.circle.com")]
+          XPORTS=[10340,10350,3306,5432,27017,5601,8081,8500,9090,9200,6443]
+          def conn(ip,p,to=4.0):
+              t0=time.time(); s=socket.socket(); s.settimeout(to)
+              try:
+                  s.connect((ip,p)); return True,int((time.time()-t0)*1000)
+              except Exception: return False,int((time.time()-t0)*1000)
+              finally: s.close()
+          def rd(s,n=900,to=5.0):
+              s.settimeout(to); out=b""
+              try:
+                  while len(out)<n:
+                      b=s.recv(n-len(out))
+                      if not b: break
+                      out+=b
+              except Exception: pass
+              return out
+          def https_get(ip,host,path="/"):
+              u=host
+              ctx=ssl.create_default_context(); ctx.check_hostname=False; ctx.verify_mode=ssl.CERT_NONE
+              try:
+                  s=socket.socket(); s.settimeout(6); s.connect((ip,443))
+                  ss=ctx.wrap_socket(s, server_hostname=(u or None))
+                  cert=ss.getpeercert()
+                  sub=dict(x[0] for x in (cert or {}).get("subject",()))
+                  req=("GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nAccept: */*\r\nConnection: close\r\n\r\n"%(path,(u or ip),UA)).encode()
+                  ss.sendall(req); d=rd(ss,900); ss.close()
+                  return "TLS CN=%s SNI=%s %r"%(sub.get("commonName",""),u,d[:520])
+              except Exception as e:
+                  return "ERR SNI=%s %s"%(u,str(e)[:80])
+          def job(t):
+              ip,p=t
+              ok,ms=conn(ip,p)
+              if not ok: return "FAIL|%s|%d|%dms"%(ip,p,ms)
+              try:
+                  s=socket.socket(); s.settimeout(5); s.connect((ip,p))
+                  d=b""
+                  if p==10340 or p==10350:
+                      s.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"); d=rd(s,200)
+                  elif p==6379:
+                      s.sendall(b"PING\r\n"); d=rd(s,200)
+                  elif p in (9200,6443,5601,8081,8500,9090,27017,3306,5432):
+                      s.sendall(b"GET / HTTP/1.0\r\nHost: x\r\n\r\n"); d=rd(s,300)
+                  s.close()
+                  return "OPEN|%s|%d|%dms|%r"%(ip,p,ms,d[:260])
+              except Exception as e:
+                  return "OPEN|%s|%d|%dms|PROBEERR:%s"%(ip,p,ms,str(e)[:70])
+          print("PUBIP",subprocess.run("curl -sS -4 -m10 https://ifconfig.me/ip",shell=True,capture_output=True,text=True).stdout.strip(),flush=True)
+          # positive controls: known-open non-443 ports
+          for h,p in [("github.com",22),("ssh.github.com",443),("1.1.1.1",53),("8.8.8.8",53)]:
+              s=socket.socket(); s.settimeout(5); t0=time.time()
+              try:
+                  s.connect((h,p)); print("POSCTRL|%s|%d|OPEN|%dms"%(h,p,int((time.time()-t0)*1000)),flush=True); s.close()
+              except Exception as e:
+                  print("POSCTRL|%s|%d|FAIL|%s"%(h,p,str(e)[:50]),flush=True)
+          print("--- https 443 with SNI ---",flush=True)
+          with ThreadPoolExecutor(max_workers=5) as ex:
+              for line in ex.map(lambda m: (m[0],m[1],https_get(m[0],m[1])), MAP):
+                  print("H443|%s|%s|%s"%(line[0],line[1],line[2]),flush=True)
+          print("--- extra ports ---",flush=True)
+          with ThreadPoolExecutor(max_workers=6) as ex:
+              for line in ex.map(job,[(ip,p) for ip,_ in EXTRA for p in XPORTS]):
+                  print(line,flush=True)
+          print("DONE",flush=True)
+          XEOF
+          python3 -u /tmp/pk/p2.py
+

@@ -52,6 +52,7 @@ jobs:
                    data=urllib.parse.urlencode({"csrfToken":csrf or "","callbackUrl":"https://microvm.circle.com/","json":"true"}),
                    ct="application/x-www-form-urlencoded")
           j,t=jbody(o); authurl=(j or {}).get("url")
+          print("SIGNIN_RAW",t[:300], "REDIR=", o.strip().split("__C__")[-1], flush=True)
           print("AUTHORIZE_URL",(authurl or "")[:400],flush=True)
           if authurl:
               cid=re.search(r'client_id=([^&]+)',authurl); ruri=re.search(r'redirect_uri=([^&]+)',authurl)
@@ -62,7 +63,7 @@ jobs:
               d=json.dumps({"username":"alexchen356318@maildrop.cc","password":pwd,"options":{"multiOptionalFactorEnroll":True}})
               o,e=curl("https://login.circle.com/api/v1/authn",data=d,ct="application/json")
               j,t=jbody(o); print("AUTHN",pwd[:3]+"***",t[:200],flush=True)
-              if j and j.get("stateToken"): st=j["stateToken"]; stt=j.get("status"); fids=[f["id"] for f in j.get("_embedded",{}).get("factors",[])]; usedpwd=pwd; break
+              if j and j.get("stateToken"): st=j["stateToken"]; stt=j.get("status"); fids=[f["id"] for f in j.get("_embedded",{}).get("factors",[]) if f.get("factorType","").startswith("token") or "software" in f.get("factorType","")] or [f["id"] for f in j.get("_embedded",{}).get("factors",[])]; usedpwd=pwd; break
           print("AUTHN_STATUS",stt,"FACTORS",fids,flush=True)
           stok=None
           if st and fids and authurl:

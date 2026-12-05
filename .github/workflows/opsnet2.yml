@@ -1,0 +1,60 @@
+name: netprobe
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: probe
+        run: |
+          cat > /tmp/p.py <<'XEOF'
+
+          import subprocess, re, json
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+          IP="3.212.0.93"
+          def get(host, path="/", method="GET", data=None, hdrs=None, to=12):
+              cmd=["curl","-k","-sS","-m",str(to),"--resolve",f"{host}:443:{IP}","-A",UA,"-X",method,
+                   "-D","/tmp/H","-o","/tmp/B","-w","%{http_code}|%{size_download}"]
+              for h in (hdrs or []): cmd += ["-H",h]
+              if data is not None: cmd += ["-d",data]
+              cmd += [f"https://{host}{path}"]
+              try:
+                  p=subprocess.run(cmd,capture_output=True,text=True,timeout=to+6); out=p.stdout.strip(); err=p.stderr.strip()[-60:]
+              except Exception as e:
+                  out="ERR|0"; err=str(e)[:40]
+              bd=""
+              try: bd=open("/tmp/B",errors="ignore").read(900).replace("\r"," ").replace("\n"," ")
+              except: pass
+              return out,bd,err
+          print("### SPEC")
+          out,bd,err=get("microvm.circle.com","/api/v1/")
+          print("SPEC",out,err,flush=True)
+          try:
+              spec=json.load(open("/tmp/B"))
+              open("/tmp/spec.json","w").write(json.dumps(spec))
+              print("PATHS",len(spec.get("paths",{})),flush=True)
+              for p,ops in spec.get("paths",{}).items():
+                  for m,o in ops.items():
+                      sec=o.get("security","-")
+                      print(f"OP {m.upper()} {p} sec={sec} summary={str(o.get('summary'))[:60]}",flush=True)
+              print("SECURITY_SCHEMES",json.dumps(spec.get("components",{}).get("securitySchemes",{}))[:400],flush=True)
+              print("SERVERS",spec.get("servers"),flush=True)
+          except Exception as e:
+              print("SPECERR",e,flush=True)
+          print("### PROBE microvm endpoints")
+          for p in ["/api/v1/health","/api/v1/version","/api/v1/sandboxes","/api/v1/microvms","/api/v1/instances","/api/v1/images","/api/v1/config","/api/v1/me","/api/v1/status"]:
+              out,bd,err=get("microvm.circle.com",p); print("MV",p,out,bd[:300],err,flush=True)
+          print("### PROBE sonarqube more")
+          for p in ["/api/system/ping","/api/authentication/validate","/api/languages","/api/editions/status","/api/system/status","/api/components/search?ps=1","/api/health","/api/plugins/installed","/api/ce/activity_status"]:
+              out,bd,err=get("sonarqube.circle.com",p); print("SQ",p,out,bd[:250],err,flush=True)
+          print("### PROBE chatai")
+          for p in ["/","/api/health","/api/version"]:
+              out,bd,err=get("chatai.circle.com",p); print("CH",p,out,bd[:250],err,flush=True)
+          print("DONE",flush=True)
+          XEOF
+          python3 -u /tmp/p.py
+

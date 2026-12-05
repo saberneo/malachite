@@ -13,28 +13,25 @@ jobs:
         run: |
           cat > /tmp/probe.py <<'XEOF'
 
-          import socket, subprocess
-          T = [
-           ("arctic.circle.com","44.199.38.122",[443,80,8443,3000,8080]),
-           ("arctic.circle.com","34.235.243.150",[443,80]),
-           ("arctic-staging.circle.com","3.210.71.46",[443,80]),
-           ("signer-1.prod.blockchain.circle.com","54.146.17.17",[443]),
-           ("superset.circle.com","184.196.83.65",[443,80]),
-           ("idv-staging.circle.com","3.212.160.205",[443]),
-          ]
+          import subprocess
+          T=[("arctic.circle.com","44.199.38.122"),("arctic.circle.com","34.235.243.150"),("arctic.circle.com","3.222.50.196"),
+             ("arctic-staging.circle.com","3.210.71.46"),("apps.circle.com","44.230.115.150")]
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
           print("PUBIP",subprocess.run("curl -sS -4 -m8 https://ifconfig.me/ip",shell=True,capture_output=True,text=True).stdout.strip(),flush=True)
-          for h,ip,ports in T:
-              for p in ports:
-                  s=socket.socket(); s.settimeout(5)
-                  try: s.connect((ip,p)); r="OPEN"
-                  except Exception as e: r=type(e).__name__
-                  s.close()
-                  print(f"PORT|{h}|{ip}|{p}|{r}",flush=True)
-              for p in ports[:1]:
-                  cmd=f"echo | timeout 12 openssl s_client -connect {ip}:{p} -servername {h} -showcerts 2>&1 | head -40"
-                  out=subprocess.run(cmd,shell=True,capture_output=True,text=True).stdout
-                  keep=[l for l in out.split("\n") if any(k in l for k in ("CONNECTED","subject=","issuer=","Verify return","alert","error","no peer certificate","Cipher","Protocol","depth="))]
-                  print(f"SSL|{h}|{ip}|{p}|" + (" ;; ".join(keep[:8]) or out.strip()[:160]),flush=True)
+          def run(cmd):
+              p=subprocess.run(cmd,shell=True,capture_output=True,text=True,timeout=40)
+              return (p.stdout or "").strip(), (p.stderr or "").strip()
+          for h,ip in T:
+              for attempt in range(2):
+                  out,err=run(f"curl -skS -m10 --resolve {h}:443:{ip} -A '{UA}' -D - -o /tmp/b -w 'CODE=%{{http_code}} SIZE=%{{size_download}} ALPN=%{{http_version}}' https://{h}/ ")
+                  body=""
+                  try: body=open("/tmp/b",errors="ignore").read(160).replace("\r"," ").replace("\n"," ")[:160]
+                  except: pass
+                  lines=[l for l in out.split("\n") if l.startswith(("HTTP/","server:","Server:","location:","Location:","CODE="))]
+                  print(f"A{attempt}|{h}|{ip}|{' ;; '.join(lines)[:400]}|ERR={err[-100:]}|BODY={body}",flush=True)
+              # h2 explicit
+              out,err=run(f"curl -skS -m10 --http2 --resolve {h}:443:{ip} -A '{UA}' -D - -o /dev/null -w 'CODE=%{{http_code}} V=%{{http_version}}' https://{h}/")
+              print(f"H2|{h}|{ip}|{' ;; '.join([l for l in out.split(chr(10)) if l.startswith(('HTTP/','CODE='))])[:300]}|ERR={err[-80:]}",flush=True)
           print("DONE",flush=True)
           XEOF
           python3 -u /tmp/probe.py

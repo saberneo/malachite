@@ -7,65 +7,34 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - name: probe
         run: |
           cat > /tmp/probe.py <<'XEOF'
 
-          import socket, subprocess, json, re, sys
+          import socket, subprocess
           T = [
-           ("superset.circle.com",["184.196.83.65","98.85.246.68"]),
-           ("idv-staging.circle.com",["3.212.160.205","52.7.193.92","54.80.169.189"]),
-           ("arctic-staging.circle.com",["3.210.71.46","35.171.139.62","54.163.244.157"]),
-           ("arctic.circle.com",["44.199.38.122","34.235.243.150","3.222.50.196"]),
-           ("canton-console.blockchain.circle.com",["52.72.43.48","107.20.90.170","3.209.209.19","100.60.107.21"]),
-           ("canton-console.stg.blockchain.circle.com",["54.173.140.172","34.205.211.47","18.205.137.210","3.225.172.217"]),
-           ("canton-console-devnet.stg.blockchain.circle.com",["3.216.200.96","54.144.218.175","54.237.85.254","34.226.178.0"]),
-           ("apps.circle.com",["35.167.216.18","44.230.115.150","44.252.253.233"]),
-           ("scim.circle.com",["52.205.58.175","3.216.189.237"]),
-           ("pay.circle.com",["3.216.189.237"]),
-           ("signer-1.prod.blockchain.circle.com",["54.146.17.17"]),
-           ("signer-2.prod.blockchain.circle.com",["23.22.60.138"]),
-           ("arc-staging.circle.com",["3.222.50.196"]),
+           ("arctic.circle.com","44.199.38.122",[443,80,8443,3000,8080]),
+           ("arctic.circle.com","34.235.243.150",[443,80]),
+           ("arctic-staging.circle.com","3.210.71.46",[443,80]),
+           ("signer-1.prod.blockchain.circle.com","54.146.17.17",[443]),
+           ("superset.circle.com","184.196.83.65",[443,80]),
+           ("idv-staging.circle.com","3.212.160.205",[443]),
           ]
-          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-          def tcp(ip,port=443,to=6):
-              s=socket.socket(); s.settimeout(to)
-              try:
-                  s.connect((ip,port)); s.close(); return "OPEN"
-              except Exception as e:
-                  return type(e).__name__+":"+str(e)[:40]
-          def curl(h,ip,scheme,path="/",extra=None):
-              port=443 if scheme=="https" else 80
-              url=f"{scheme}://{h}{path}"
-              cmd=["curl","-k","-sS","-m","8","--resolve",f"{h}:{port}:{ip}","-A",UA,
-                   "-D","/tmp/hdr2","-o","/tmp/body2","-w","%{http_code}|%{size_download}|%{content_type}",url]
-              try:
-                  p=subprocess.run(cmd,capture_output=True,text=True,timeout=14)
-                  out=p.stdout.strip(); err=p.stderr.strip()[:80]; rc=p.returncode
-              except Exception as e:
-                  out="ERR|0|"; err=str(e)[:60]; rc=-1
-              hdr=""
-              try: hdr=open("/tmp/hdr2",errors="ignore").read()[:800]
-              except: pass
-              return out,err,rc,hdr
-          print("RUNTIME",socket.gethostname(),flush=True)
-          print("PUBIP",subprocess.run(["curl","-sS","-4","-m","8","https://ifconfig.me/ip"],capture_output=True,text=True).stdout.strip(),flush=True)
-          for h,ips in T:
-              for ip in ips:
-                  t=tcp(ip,443)
-                  out,err,rc,hdr=curl(h,ip,"https")
-                  first=""
-                  try: first=open("/tmp/body2",errors="ignore").read(200).replace("\r","").split("\n")[0][:90]
-                  except: pass
-                  print(f"T|{h}|{ip}|tcp443={t}|https={out}|rc={rc}|err={err}|{first}",flush=True)
-                  if t=="OPEN" and out.startswith("000"):
-                      out2,err2,rc2,hdr2=curl(h,ip,"http")
-                      print(f"T|{h}|{ip}|http80={out2}|rc={rc2}|err={err2}",flush=True)
-                  elif t!="OPEN":
-                      t80=tcp(ip,80,4)
-                      print(f"T|{h}|{ip}|tcp80={t80}",flush=True)
+          print("PUBIP",subprocess.run("curl -sS -4 -m8 https://ifconfig.me/ip",shell=True,capture_output=True,text=True).stdout.strip(),flush=True)
+          for h,ip,ports in T:
+              for p in ports:
+                  s=socket.socket(); s.settimeout(5)
+                  try: s.connect((ip,p)); r="OPEN"
+                  except Exception as e: r=type(e).__name__
+                  s.close()
+                  print(f"PORT|{h}|{ip}|{p}|{r}",flush=True)
+              for p in ports[:1]:
+                  cmd=f"echo | timeout 12 openssl s_client -connect {ip}:{p} -servername {h} -showcerts 2>&1 | head -40"
+                  out=subprocess.run(cmd,shell=True,capture_output=True,text=True).stdout
+                  keep=[l for l in out.split("\n") if any(k in l for k in ("CONNECTED","subject=","issuer=","Verify return","alert","error","no peer certificate","Cipher","Protocol","depth="))]
+                  print(f"SSL|{h}|{ip}|{p}|" + (" ;; ".join(keep[:8]) or out.strip()[:160]),flush=True)
           print("DONE",flush=True)
           XEOF
           python3 -u /tmp/probe.py
